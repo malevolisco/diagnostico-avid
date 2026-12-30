@@ -95,6 +95,8 @@ CONFIG_DEFECTO = {
     "_triaje": "Listado para decidir qué proyectos restaurar (proyectos.html del análisis): un proyecto con hasta triaje_max_clips clips de cámara y menos de triaje_max_minutos en total sale como 'Poco material: ¿descartar?'",
     "nombres_agencia_regex": r"(?<![a-z0-9])(reuters|rtr[a-z0-9]*|afp|efe|aptn|associated[ _-]?press|europa[ _-]?press|eurovisi[oó]n|evn|ebu|xinhua|cctv|cgtn)(?![a-z])",
     "_nombres_agencia_regex": "Indicativos de agencia en el nombre del clip (en el bin o en el MXF) o del fichero importado: Reuters (RTRMADV...), AFP, EFE... Si sale, el clip es de agencia aunque sus metadatos digan cámara (lo elegido a mano en 'Origen del material' sigue mandando). Vacío = no se mira",
+    "tipo_de_disco": "auto",
+    "_tipo_de_disco": "auto = el programa mira el disco: si no tiene proyectos ni bins de Avid y sí vídeos sueltos (MP4, MOV, MXF en carpetas), hace el análisis de carpetas de vídeo (agencias fuera, un bruto por carpeta de cámara o carpeta COMPACTAR, lo editado y lo de otros un MXF por fichero) | avid = siempre el análisis de Avid | carpetas = siempre el de carpetas de vídeo",
     "reglas_origen": [],
     "_reglas_origen": "Decisiones de la pantalla 'Origen del material' marcadas 'Recordar para otros discos', p. ej. [{\"carpeta\": \"Compras\", \"clase\": \"agencia\"}]. carpeta: trozo de la ruta de la que se importó; bin: trozo del nombre del bin; clase: propio | agencia | importado",
     "aprendizaje_origen": "",
@@ -2219,7 +2221,7 @@ def _fila_clip(i, proyecto, c, mxf_por_ruta):
 
 def exportar_proyecto(proyecto, cs, mxf_por_ruta, origen, destino, ffmpeg, ffprobe, progreso, cfg, miniaturas_dir=None,
                       etiqueta="", modo_forzado=None, timeouts=None, motivo_reintento=None, base_fichero=None, ordenado=False,
-                      movidos=None, quitados=None, evento=None):
+                      movidos=None, quitados=None, evento=None, documentos=True):
     """Exporta el bruto de un proyecto. Devuelve el resultado (dict) para brutos_resultado.json.
 
     En modo copia, si un segmento o la unión fallan por algo que no sea tiempo agotado, se repite
@@ -2231,7 +2233,8 @@ def exportar_proyecto(proyecto, cs, mxf_por_ruta, origen, destino, ffmpeg, ffpro
     fichero sin prefijo (por defecto, el nombre del bruto saneado). movidos (claves movidas a mano) y quitados (clips
     quitados del proyecto) vienen de la pantalla de montaje y solo van al shotlist. evento(dict) recibe el avance:
     {"bruto", "estado": empezando | convirtiendo | uniendo | comprobando | terminado, "clip", "total"}; el de
-    terminado lleva además "resultado" (el dict de brutos_resultado.json)."""
+    terminado lleva además "resultado" (el dict de brutos_resultado.json). documentos=False: sin shotlist ni hoja de
+    contactos (un vídeo suelto convertido tal cual, en los discos de carpetas de vídeo)."""
     movidos = set(movidos or ())
     avisar = (lambda estado, **kw: evento(dict(kw, bruto=proyecto, estado=estado))) if evento else (lambda estado, **kw: None)
     base_fichero = base_fichero or nombre_seguro(proyecto)
@@ -2270,7 +2273,7 @@ def exportar_proyecto(proyecto, cs, mxf_por_ruta, origen, destino, ffmpeg, ffpro
         shutil.rmtree(tmp, ignore_errors=True)
         return exportar_proyecto(proyecto, cs, mxf_por_ruta, origen, destino, ffmpeg, ffprobe, progreso, cfg, miniaturas_dir,
                                  etiqueta, modo_forzado="convertir", timeouts=timeouts, motivo_reintento=motivo, base_fichero=base_fichero,
-                                 ordenado=True, movidos=movidos, quitados=quitados, evento=evento)
+                                 ordenado=True, movidos=movidos, quitados=quitados, evento=evento, documentos=documentos)
 
     puede_reintentar = plan["modo"] == "copia" and modo_forzado is None
     tmp = destino / ("_tmp_" + base_fichero)
@@ -2413,22 +2416,23 @@ def exportar_proyecto(proyecto, cs, mxf_por_ruta, origen, destino, ffmpeg, ffpro
         raise
 
     base = destino / ("%s%s" % (pref, base_fichero))
-    try:
-        res["shotlist"] = escribir_shotlist(base.with_name(base.name + "_shotlist.xlsx"), proyecto, filas, quitados).name
-    except Exception as e:
-        LOG.error("Shotlist %s: %s", proyecto, e)
-    try:
-        if miniaturas_dir:
-            (destino / "miniaturas").mkdir(exist_ok=True)
-            for f in filas:
-                if f.get("miniatura"):
-                    src = Path(miniaturas_dir) / Path(f["miniatura"]).name
-                    if src.exists():
-                        shutil.copy2(src, destino / "miniaturas" / src.name)
-        escribir_contactos(base.with_name(base.name + "_contactos.html"), proyecto, filas, destino / "miniaturas")
-        res["contactos"] = base.name + "_contactos.html"
-    except Exception as e:
-        LOG.error("Contactos %s: %s", proyecto, e)
+    if documentos:
+        try:
+            res["shotlist"] = escribir_shotlist(base.with_name(base.name + "_shotlist.xlsx"), proyecto, filas, quitados).name
+        except Exception as e:
+            LOG.error("Shotlist %s: %s", proyecto, e)
+        try:
+            if miniaturas_dir:
+                (destino / "miniaturas").mkdir(exist_ok=True)
+                for f in filas:
+                    if f.get("miniatura"):
+                        src = Path(miniaturas_dir) / Path(f["miniatura"]).name
+                        if src.exists():
+                            shutil.copy2(src, destino / "miniaturas" / src.name)
+            escribir_contactos(base.with_name(base.name + "_contactos.html"), proyecto, filas, destino / "miniaturas")
+            res["contactos"] = base.name + "_contactos.html"
+        except Exception as e:
+            LOG.error("Contactos %s: %s", proyecto, e)
     shutil.rmtree(tmp, ignore_errors=True)
     falta = texto_incompleto(res, cs, mxf_por_ruta)
     if falta and str(res["estado"]).startswith(("OK", "AVISO")):

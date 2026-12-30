@@ -29,6 +29,7 @@ Autor: Adrián Merinero Sánchez. Visión general y garantías: [`README.md`](RE
 | `ventana_montaje.py` | Página de montaje (visor, línea de tiempo, "Fuera del bruto") y diálogo de opciones avanzadas de exportación (tkinter + Pillow) |
 | `ventana_origen.py` | Pestaña "Origen del material" del montaje: qué entra y qué no, por procedencia (`origen.json`) |
 | `lecturas.py` | Lo que el análisis lee del vídeo y del sonido para decidir los trozos repetidos (`situar`: dónde dice el subcódigo DV un timecode; `huella`: MD5 de un fotograma; `"sonido"`: dónde empieza un trozo en otro clip por el sonido, o que no sirve de huella). Se guarda en `lecturas.json` con la ruta relativa al origen; nunca imagen ni sonido. `repetir(datos)` contesta desde lo guardado: lo que no está se trata como un fichero ilegible. Un análisis nuevo de un disco ya analizado empieza con lo leído en sus análisis anteriores (`empezar(previas)`, `de_analisis_anteriores`; 23/11/2026: con 41 proyectos sumados, el paso 4 rehacía miles de comparaciones de sonido ya hechas, sin decir nada): eso no se vuelve a leer del disco; lo que falló se reintenta. Y los proyectos sumados no se vuelven a mirar: traen sus trozos repetidos de su análisis (`contenido_en`, `mismo_nombre`), y `marcar_duplicados(solo=...)` solo busca si un clip de los proyectos de ahora es un trozo de otro. El paso avisa de que busca trozos repetidos y, cada 20 s, por qué proyecto va |
+| `carpetas_video.py` | Discos de carpetas de vídeo sin Avid (MP4, MOV, MXF sueltos): clase de cada fichero por la cabecera (cámara, agencia, editado, otros), reparto en brutos (carpetas COMPACTAR, clips de cámara por carpeta, sueltos uno a uno), exportación con el motor de `exportar_brutos.py` e informe de texto. Ver "Discos de carpetas de vídeo" |
 | `mxf_util.py` | Acabado profesional del bruto: TC interno del vídeo, fecha de creación, ficha técnica XDCAM HD422 (con la envoltura RDD 9) y MD5 |
 | `actualizar.py` | Actualización del `.exe`, solo al pulsar "Buscar actualización" (o `--actualizar-ahora`). Lo importa el principal |
 | `config_brutos.json` | Parámetros de exportación. Se crea solo la primera vez que se exporta, junto al programa |
@@ -178,6 +179,41 @@ Cada disco real que da un problema queda como prueba permanente (`tests/casos_re
 13. **Botón Detener** (y cerrar la ventana con la X mientras trabaja, que pregunta antes): activa `exportar_brutos.PARAR`. `ejecutar_ffmpeg` lanza ffmpeg con `Popen` y lo mata en ≤ 1 s; el análisis lo comprueba por carpeta del inventario, por bin y en los bucles de ffprobe y miniaturas. Durante los brutos: el proyecto a medias se descarta (temporales y, si estaba uniendo, el `.mxf` parcial), `brutos_resultado.json` conserva los terminados y los de ejecuciones anteriores a los que no se llegó, y se escribe igualmente el informe y el zip con un aviso rojo y `resumen.json → detenido: true`. Durante el análisis: no hay informe; el log termina con "Análisis detenido por el usuario".
 
 Lo que no hace: reconstruir las piezas montadas (secuencias con efectos o rótulos). Quedan listadas en el informe, no exportadas.
+
+## Discos de carpetas de vídeo (`carpetas_video.py`, 30/12/2026)
+
+Discos de trabajo sin proyecto de Avid: carpetas con MP4, MOV y MXF de cámara, piezas editadas, envíos de agencia y
+material de fuera. `ejecutar` lo detecta tras el inventario (`es_disco_de_videos`: ni `.avp` ni `.avb`, vídeos fuera de
+Avid MediaFiles y sin tarjetas P2, cuyo audio va en ficheros aparte) y llama a `analizar_carpetas` en vez de seguir con
+bins y clips. Se fuerza con `tipo_de_disco` en `config_brutos.json` (`auto` | `avid` | `carpetas`).
+
+- **Lectura:** ffprobe de cada vídeo con `analizar_mxf(..., extra=senales)` (codificador, compañía, handler del vídeo,
+  fecha de creación) y caché propia (`cache_analisis/<disco>_videos.json`). Los `._*` y `.DS_Store` de Mac no se miran.
+- **Clase** (`clasificar_fichero`, por orden): ilegible o solo audio; agencia por el nombre (Reuters `_RTRWNEV_`,
+  `<uuid>-hd-pal`, `NNNNNNN[_hex]_1080i50ESSENCE`, `AAAA_NNNNNNNN-compressed-`, AP, `nombres_agencia_regex`) o por los
+  metadatos (handler Thomson Reuters, codificador Elemental o handler ETI); cámara por los metadatos (`marca_de_metadatos`),
+  la carpeta de tarjeta o el nombre de fichero de cámara; editado por el programa (Premiere, Avid, Final Cut, DaVinci...)
+  o, sin seguridad, por el handler MainConcept; el resto, otros (móvil, internet, ffmpeg...).
+- **Renombrados** (`clasificar_todo`): si una firma técnica (codificador, handler, códec, **perfil**, resolución, cadencia,
+  barrido y pistas de audio) la tienen al menos 2 envíos con nombre o metadatos de agencia y ningún fichero seguro de
+  cámara o editado, los demás de esa firma pasan a agencia. El perfil separa los envíos numerados de AP (H.264 Main) de
+  las piezas exportadas desde Premiere con el mismo codificador MainConcept (High). Lo que coincide en todo menos el
+  handler (otro programa que escribe el fichero, p. ej. el plugin nablet) se queda dentro con `revisar`.
+- **Reparto** (`planificar`): carpeta con COMPACTAR (la más alta) → un bruto con todo lo de dentro, nombre sin COMPACTAR;
+  clips de cámara de una carpeta → un bruto con el nombre de la primera carpeta que no sea genérica (CLIP, DCIM, 100MEDIA,
+  DJI_001...); editado y otros → un MXF por fichero. Orden: fecha de grabación (`creation_time`), timecode y nombre.
+  Duplicados (`quitar_duplicados`): mismo tamaño y duración y, además, mismo nombre o misma fecha de grabación y timecode
+  (el XDCAM es CBR: dos tomas distintas de la misma duración pueden pesar lo mismo).
+- **Exportación** (`exportar`): `exportar_proyecto` de siempre, con la carpeta de salida que repite la del disco
+  (`brutos/<carpetas>/<nombre>.mxf`) y `documentos=False` para los sueltos (sin shotlist ni hoja de contactos).
+  `brutos_resultado.json` va en la raíz de la carpeta de brutos, con el nombre del bruto (`carpeta\nombre`) como clave;
+  al relanzar se salta lo hecho (`ya_hecho`).
+- **Ventana:** el análisis guarda `resumen.json` con `modo = carpetas`, `carpetas_plan.json`, `carpetas.csv` (una fila
+  por fichero) e `informe.html`; también `clips.json`, `cruce.json` y `mxf.json` para que `buscar_analisis` lo encuentre.
+  Montaje avisa de que no hace falta y Exportar saca la cola del plan (`resumen_exportacion` → `filas_exportacion`).
+- **Probado** con las cabeceras de tres discos de trabajo (941 ficheros, en texto): coinciden con la revisión a mano
+  216 de 219 envíos de agencia y los 546 clips de cámara; los 3 que faltan (nablet) quedan "para revisar".
+  `tests/test_carpetas.py` y `tests/probar_interfaz_carpetas.py` (la ventana de principio a fin).
 
 ## Procesos: nada vivo al cerrar y sin molestar (`procesos.py`, 2/11/2026)
 

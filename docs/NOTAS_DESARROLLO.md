@@ -22,6 +22,7 @@ Estas notas recogen lo que no está en el código: cómo probar, lo aprendido de
 | `montaje.py` | Lógica de la pantalla de montaje (quitar, mover, cortar, renombrar, deshacer; `montaje.json` en la carpeta de brutos) y fotogramas del visor (`.mjpeg` por clip en `<análisis>/visor/`). Sin tkinter. |
 | `ventana_montaje.py` | Página de montaje como marco dentro de la ventana (visor con Pillow, línea de tiempo, lista de clips, "Fuera del bruto") y diálogo de opciones avanzadas de exportación. |
 | `ventana_origen.py` | Pestaña "Origen del material" del montaje: una fila por procedencia (carpeta de importación y bin) con la propuesta del programa; lo elegido va a `origen.json` (y a `reglas_origen` si se recuerda) y el montaje se rehace. |
+| `carpetas_video.py` | Discos de carpetas de vídeo sin Avid: clase por la cabecera (cámara, agencia, editado, otros), reparto en brutos (COMPACTAR, cámara por carpeta, sueltos uno a uno) y exportación con `exportar_proyecto`. Lo llama `diagnostico_avid.analizar_carpetas` cuando `es_disco_de_videos`. |
 | `aprendizaje.py` | Aprende el origen de las decisiones guardadas en "Origen del material" (Bayes ingenuo por frecuencias, sin internet) y propone para procedencias parecidas; solo propone. Fichero `config_aprendizaje_origen.json`. |
 | `mxf_util.py` | Acabado del bruto: TC de las cabeceras GOP igual al del fichero, fecha de creación, ficha técnica XDCAM HD422 (con la envoltura RDD 9) y MD5. |
 | `actualizar.py` | Actualización del `.exe` solo al pulsar "Buscar actualización": consulta la última release en GitHub, descarga, comprueba y un `.bat` cambia la carpeta conservando `config_*.json`. |
@@ -151,3 +152,21 @@ Cada entrada: qué se decidió, por qué y cuándo. Las fechas son las del requi
 - **Diseño** (22/10/2026, `docs/diseno_interfaz.md`): una sola ventana oscura de tres páginas (Disco, Montaje, Exportar), al estilo de los programas de etalonaje, con acento naranja `#e8833a` para la acción principal; tkinter, sin dependencias nuevas. Se muestran los valores ya elegidos en vez de explicar reglas; lo poco habitual va en "Opciones avanzadas…".
 - **Botones secundarios** (28/10/2026): "☰ Elegir proyectos" en azul (`Proyectos.TButton`) y "■ Detener" en rojo apagado (`Detener.TButton`), del mismo tamaño que el resto. Motivo: tienen que verse sin competir con el naranja de la acción principal.
 - **Pantallas pequeñas** (26/10/2026): la ventana cabe en un portátil con Windows al 125-150 % (~1100×600 útiles). La interfaz se prueba también con `Xvfb :97 -screen 0 1093x614x24` (y 1024x768); `probar_interfaz.py` falla si una página necesita desplazarse de lado. En Linux las letras son más anchas que Segoe UI: si cabe aquí, cabe en Windows.
+
+## Discos de carpetas de vídeo (30/12/2026)
+
+Discos de trabajo sin Avid: el material suelto en carpetas. Reglas acordadas con quien usa el programa:
+
+- Los envíos de agencia, fuera (en el informe, con el motivo). Lo de "otros" (capturas, redes, móvil) entra. OSMO, DJI y
+  demás cámaras son material propio.
+- Solo se compacta lo que dice COMPACTAR, salvo los clips de cámara de una carpeta (tomas sueltas o una toma partida en
+  trozos), que se juntan en un bruto por carpeta. Las carpetas que solo agrupan otras no se compactan enteras.
+- Lo editado, un MXF por fichero con su nombre. Lo que ya es XDCAM HD422, sin recomprimir. Los duplicados, una vez.
+- El flujo de Avid no cambia: el programa decide solo qué análisis hace.
+
+Decisiones: ante la duda entre agencia y propio, se queda dentro y se marca para revisar (perder material es peor que
+exportar de más). Las firmas se aprenden en cada disco (no hay lista fija de versiones de Lavf), porque el
+mismo codificador lo usan agencias, capturas y descargas. La carpeta de brutos repite la del disco, pero nunca sale de
+ella (`carpeta_destino` quita letras de unidad y "..") y, si la ruta pasara del límite de Windows, junta las carpetas en
+una.
+

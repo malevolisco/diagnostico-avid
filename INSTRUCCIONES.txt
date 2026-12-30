@@ -12,6 +12,8 @@ Qué hace
    acompañado de un Excel (shotlist) con el timecode de cada clip dentro del
    bruto y una hoja de contactos con miniaturas. Antes se pueden revisar y
    corregir los brutos en el montaje.
+También sirve para discos de trabajo con vídeos sueltos en carpetas, sin
+Avid (ver "Discos de carpetas de vídeo" más abajo).
 NO modifica nada en el disco de Avid: solo lo lee. No hay que instalar nada.
 
 Orden recomendado (la primera vez con un disco)
@@ -459,6 +461,33 @@ cerrado o el disco desconectado, la orden espera.
 Si ya tenías pegado el buzón de antes, pega el hoja_inventario.gs nuevo
 y en "Implementar" -> "Gestionar implementaciones" edita la que hay con
 "Nueva versión": pedirá permiso también para Drive (la carpeta de datos).
+
+Discos de carpetas de vídeo (sin proyectos de Avid)
+---------------------------------------------------
+Si el disco no tiene proyectos de Avid sino carpetas con vídeos sueltos
+(MP4, MOV, MXF), el programa lo reconoce solo al analizar y lo trata así:
+- Lee la cabecera de cada vídeo (nunca la imagen) y lo separa en: cámara
+  (Sony, Canon, DJI, Osmo...), editado (Premiere, Avid...), otros
+  (capturas, redes, móvil) y envíos de agencia.
+- Los ENVÍOS DE AGENCIA se quedan FUERA de los brutos. También los
+  renombrados a mano: tienen la misma "firma técnica" que los que
+  conservan el nombre de la agencia. El informe dice cuáles y por qué.
+  Lo que se parece mucho a un envío pero no es seguro entra, y sale en
+  el informe en "Para revisar": si es de agencia, desmárcalo en Exportar.
+- Una carpeta con COMPACTAR en el nombre: un solo bruto con todo lo que
+  tiene dentro, en orden de grabación, con el nombre de la carpeta sin
+  la palabra COMPACTAR.
+- Los clips de cámara de una carpeta (tomas sueltas, o una toma que la
+  cámara partió en trozos): un bruto por carpeta, en orden de grabación,
+  con el nombre de la carpeta.
+- Lo editado y lo de otros: un MXF por fichero, con el mismo nombre.
+- Si el mismo vídeo está copiado dos veces, se exporta una sola vez.
+- Lo que ya está en XDCAM HD422 se copia sin recomprimir (más rápido).
+En la carpeta de brutos se repiten las carpetas del disco. No hace falta
+montaje: después de analizar, ve directamente a 3 · Exportar.
+Los ficheros "._" y ".DS_Store" que deja un Mac no se miran.
+Para forzar un tipo de análisis: en config_brutos.json, "tipo_de_disco":
+"auto" (lo decide el programa), "avid" o "carpetas".
 
 Si hay que pararlo (por ejemplo, se acaba la jornada)
 -----------------------------------------------------

@@ -1075,6 +1075,22 @@ class App:
             r = {}
         horas = vm.fmt_h(r.get("segundos_media") or 0)
         parcial = r.get("parcial")
+        if r.get("modo") == "carpetas":  # disco de carpetas de vídeo, sin Avid
+            cl = r.get("clases") or {}
+            self.lbl_ultimo.configure(text="%s\n\nDisco de carpetas de vídeo (sin Avid)%s\n%d vídeos: cámara %d · editados %d · otros %d · "
+                                      "agencia %d (fuera)\n%d brutos previstos · %s de material\nCarpeta: %s"
+                                      % (r.get("fecha", "?"), (" · solo " + ", ".join(parcial["proyectos"])[:150]) if parcial else "",
+                                         r.get("videos", 0), cl.get("camara", 0), cl.get("editado", 0), cl.get("otros", 0),
+                                         cl.get("agencia", 0), r.get("brutos_previstos", 0), horas, carpeta.name))
+            self.pintar_falta({})
+            self.bt_informe.state(["!disabled"])
+            self.bt_triaje.state(["disabled"])
+            self.lbl_siguiente.configure(text="Mira el informe (qué se queda fuera y por qué) y exporta en 3 · Exportar."
+                                         if self.brutos.get() else "Elige la carpeta de brutos para seguir con Exportar.")
+            self.bt_siguiente.configure(text="Ir a Exportar →", command=lambda: self.ir("exportar"))
+            self.bt_siguiente.state(["!disabled"] if self.brutos.get() else ["disabled"])
+            return
+        self.bt_siguiente.configure(text="Ir a Montaje →", command=lambda: self.ir("montaje"))
         solo = ("Solo %d de %d proyectos: %s\n" % (len(parcial["proyectos"]), parcial["proyectos_disco"], ", ".join(parcial["proyectos"]))
                 if parcial else "")
         tri = r.get("triaje")
@@ -1363,6 +1379,12 @@ class App:
         if self.faltan_en_analisis(carpeta):
             self.aviso_en("montaje", "El análisis no tiene esos proyectos", self.faltan_en_analisis(carpeta),
                           ("← Ir a 1 · Disco", lambda: self.ir("disco")))
+            return
+        if da.es_analisis_de_carpetas(carpeta):
+            self.aviso_en("montaje", "Disco de carpetas de vídeo", "Este disco no tiene proyectos de Avid: son carpetas con vídeos "
+                          "sueltos. No hace falta montaje: el programa ya ha separado las agencias (se quedan fuera) y ha "
+                          "repartido el resto en brutos (lo dice el informe). Míralos y expórtalos en 3 · Exportar.",
+                          ("Ir a 3 · Exportar →", lambda: self.ir("exportar")))
             return
         if da.exportar_brutos.cargar_config(da.carpeta_base() / "config_brutos.json").get("agrupar", "proyecto_mes") != "proyecto_mes":
             self.aviso_en("montaje", "Montaje no disponible", "El montaje solo se aplica con agrupar = proyecto_mes (config_brutos.json).")

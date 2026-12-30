@@ -1152,9 +1152,12 @@ def nombre_cache(origen, etiqueta):
     return etiqueta
 
 
-def analizar_mxf(ficheros, origen, ffprobe, progreso, objetivo=None, enlazado=False, cache=None):
+def analizar_mxf(ficheros, origen, ffprobe, progreso, objetivo=None, enlazado=False, cache=None, extra=None, rotulo=None):
     """ffprobe de los MXF del inventario, o de los ficheros de objetivo (la media enlazada: enlazado=True).
-    cache (CacheMXF): los que ya se leyeron otra vez y no han cambiado no se vuelven a abrir."""
+    cache (CacheMXF): los que ya se leyeron otra vez y no han cambiado no se vuelven a abrir.
+    extra(datos de ffprobe) -> dict: más datos para guardar de cada fichero (carpetas_video.senales).
+    rotulo: cómo se llaman en los mensajes de avance (por defecto "MXF" o "Media enlazada")."""
+    rotulo = rotulo or ("Media enlazada" if enlazado else "MXF")
     objetivo = [f for f in ficheros if f["ext"] == ".mxf" and not es_proxy(f["ruta"])] if objetivo is None else objetivo
     resultados = []
     if cache is not None:
@@ -1167,7 +1170,7 @@ def analizar_mxf(ficheros, origen, ffprobe, progreso, objetivo=None, enlazado=Fa
                 resultados.append(dict(r, enlazado=enlazado))
         if resultados:
             progreso("%s: %d de %d ya leídos en un análisis anterior; faltan %d" % (
-                "Media enlazada" if enlazado else "MXF", len(resultados), len(objetivo), len(pendientes)))
+                rotulo, len(resultados), len(objetivo), len(pendientes)))
         LOG.info("Cache de analisis (%s): %d de %d ya leidos; se leen %d", cache.ruta.name, len(resultados), len(objetivo), len(pendientes))
         objetivo = pendientes
     total = len(objetivo)
@@ -1188,6 +1191,11 @@ def analizar_mxf(ficheros, origen, ffprobe, progreso, objetivo=None, enlazado=Fa
                 LOG.warning("Datos inesperados de ffprobe en %s: %r", f["ruta"], e)
                 base["error"] = "datos inesperados de ffprobe: %s" % e
                 no_legible(f["ruta"], "MXF", base["error"])
+            if extra is not None:
+                try:
+                    base.update(extra(datos))
+                except Exception as e:
+                    LOG.warning("Datos de más de %s: %r", f["ruta"], e)
         if not base.get("error") and str(f["ruta"]).lower().endswith(".mxf") and \
                 any(p.get("codec") == "dvvideo" for p in base.get("pistas") or ()):
             try:  # fecha, hora y timecode de cinta que la cámara graba en el fotograma (para ver trozos repetidos)
@@ -1210,7 +1218,7 @@ def analizar_mxf(ficheros, origen, ffprobe, progreso, objetivo=None, enlazado=Fa
                     cache.poner(futuros[fut], r)
                 hechos += 1
                 if hechos % 25 == 0 or hechos == total:
-                    progreso("%s: %d/%d analizados" % ("Media enlazada" if enlazado else "MXF", hechos, total))
+                    progreso("%s: %d/%d analizados" % (rotulo, hechos, total))
     finally:  # también si se detiene o falla: lo leído hasta ahí no se pierde
         if cache is not None:
             cache.guardar()
@@ -2740,6 +2748,11 @@ def ejecutar(origen, destino_base, progreso=print, hacer_miniaturas=True, max_mi
             progreso("1/6 Inventariando la carpeta de media %s..." % extra)
             ficheros += inventariar(extra, progreso, absoluta=True)
         escribir_inventario_csv(ficheros, destino)
+        cfg_disco = exportar_brutos.cargar_config(carpeta_base() / "config_brutos.json") if EXPORT_OK else {}
+        if EXPORT_OK and ffmpeg_ok and carpetas_video_ok() and \
+                carpetas_video.es_disco_de_videos(ficheros, cfg_disco.get("tipo_de_disco", "auto")):
+            return analizar_carpetas(origen, destino, destino_base, etiqueta, ficheros, ffmpeg, ffprobe, progreso, solo, brutos,
+                                     abrir, usar_cache, cfg_disco)
         cache = CacheMXF(Path(destino_base) / "cache_analisis" / ("%s.json" % nombre_cache(origen, etiqueta))) if usar_cache else None
         if cache is not None:
             cache.quedarse(ficheros)
@@ -2985,6 +2998,88 @@ def ejecutar(origen, destino_base, progreso=print, hacer_miniaturas=True, max_mi
         fh.close()
 
 
+def carpetas_video_ok():
+    """¿Está el módulo de los discos de carpetas de vídeo? (se importa aquí: él importa este módulo)."""
+    global carpetas_video
+    try:
+        import carpetas_video
+        return True
+    except Exception as e:  # pragma: no cover
+        LOG.error("No se puede cargar carpetas_video.py: %s", e)
+        return False
+
+
+def analizar_carpetas(origen, destino, destino_base, etiqueta, ficheros, ffmpeg, ffprobe, progreso, solo=None, brutos=None, abrir=True,
+                      usar_cache=True, cfg=None):
+    """Análisis de un disco de carpetas de vídeo sueltas, sin Avid (carpetas_video.py): cabecera de cada vídeo, clase
+    (cámara, agencia, editado, otros...), reparto en brutos e informe. Con brutos, exporta seguido.
+    solo: carpetas de primer nivel elegidas en "Elegir proyectos" (None = todo el disco; SIN_PROYECTO = los vídeos de la
+    raíz). Guarda resumen.json (modo = carpetas), carpetas_plan.json, carpetas.csv e informe.html; y clips.json, cruce.json
+    y mxf.json para que la ventana lo encuentre como el último análisis del disco."""
+    cv = carpetas_video
+    cfg = cfg or exportar_brutos.cargar_config(carpeta_base() / "config_brutos.json")
+    ignorados = sum(1 for f in ficheros if cv.ignorado(f["nombre"]))
+    videos = [f for f in ficheros if cv.es_video(f) and not es_proxy(f["ruta"])]
+    otros_discos = [f for f in videos if Path(f["ruta"]).is_absolute() or re.match(r"^[A-Za-z]:", f["ruta"])]
+    if otros_discos:  # "Otros orígenes": en un disco de carpetas no se juntan con este (se analizan aparte)
+        progreso("Aviso: los %d vídeos de \"Otros orígenes\" no entran en el análisis de carpetas; analiza ese disco aparte."
+                 % len(otros_discos))
+        videos = [f for f in videos if f not in otros_discos]
+    parcial = None
+    if solo:
+        de_disco = {primera_carpeta(f["ruta"])[1] or "SIN_PROYECTO" for f in videos}
+        videos = [f for f in videos if (primera_carpeta(f["ruta"])[1] or "SIN_PROYECTO") in solo]
+        parcial = {"proyectos": sorted(solo), "proyectos_disco": len(de_disco)}
+        if not videos:
+            raise ValueError("No hay vídeos en esas carpetas: %s" % "; ".join(sorted(solo)))
+    progreso("2/6 Disco de carpetas de vídeo (sin proyectos de Avid): %d vídeos%s. Se lee la cabecera de cada uno."
+             % (len(videos), "" if not ignorados else "; %d ficheros de Mac (._, .DS_Store) no se miran" % ignorados))
+    LOG.info("Disco de carpetas de vídeo: %d vídeos, %d ficheros de sistema ignorados", len(videos), ignorados)
+    cache = CacheMXF(Path(destino_base) / "cache_analisis" / ("%s_videos.json" % nombre_cache(origen, etiqueta))) if usar_cache else None
+    if cache is not None:
+        cache.quedarse(ficheros)
+    progreso("3/6 Leyendo la cabecera de los vídeos...")
+    fichas = analizar_mxf(ficheros, origen, ffprobe, progreso, objetivo=videos, cache=cache,
+                          extra=lambda datos: {"senales": cv.senales(datos)}, rotulo="Vídeos")
+    comprobar_origen(origen, analizando=True)
+    progreso("4/6 Separando agencias, cámara, editados y otros, y repartiendo en brutos...")
+    cv.clasificar_todo(fichas, cfg)
+    plan = cv.planificar(fichas, etiqueta)
+    r = cv.resumen(origen, fichas, plan, ignorados, parcial)
+    progreso("4/6 %s" % " · ".join("%s %d" % (cv.CLASES[k], n) for k, n in sorted(r["clases"].items(), key=lambda kv: -kv[1])))
+    progreso("4/6 Brutos previstos: %d" % len(plan["brutos"]))
+    progreso("5/6 Miniaturas omitidas (disco de carpetas de vídeo).")
+    guardar_json(destino, cv.FICHERO_PLAN, {"fichas": fichas, "plan": plan})
+    cv.escribir_csv(fichas, destino / "carpetas.csv")
+    clips = [cv.clip_de(f, b) for b in plan["brutos"] for f in fichas if f.get("bruto") == b["nombre"]]
+    guardar_json(destino, "clips.json", clips)
+    guardar_json(destino, "cruce.json", {"modo": "carpetas"})
+    guardar_json(destino, "mxf.json", fichas)
+    resultados = None
+    if brutos:
+        progreso("Brutos: exportando %d en %s" % (len(plan["brutos"]), brutos))
+        resultados = cv.exportar(destino, origen, brutos, ffmpeg, ffprobe, progreso, cfg)
+        r["brutos"], r["brutos_carpeta"] = resultados, str(brutos)
+        if PARAR.is_set():
+            r["detenido"] = True
+    progreso("6/6 Escribiendo resumen e informe...")
+    guardar_json(destino, "resumen.json", r)
+    cv.informe_html(r, fichas, plan, destino)
+    zip_path = destino.with_suffix(".zip")
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:  # solo texto: informe, CSV, JSON y log
+        for f in destino.rglob("*"):
+            if f.is_file():
+                z.write(f, f.relative_to(destino.parent))
+    progreso("Terminado. Informe: %s" % (destino / "informe.html"))
+    progreso("ZIP para enviar: %s" % zip_path)
+    if abrir:
+        try:
+            webbrowser.open((destino / "informe.html").as_uri())
+        except Exception:
+            pass
+    return destino, zip_path, r
+
+
 def analisis_del_disco(destino_base, origen):
     """Los análisis de ese disco (carpetas Diagnostico_* de destino_base con resumen, clips, cruce y mxf), del más
     reciente al más antiguo: [(carpeta, resumen)]."""
@@ -3132,9 +3227,12 @@ def exportar_desde_analisis(carpeta, brutos, progreso=print, proyectos_brutos=No
         if cfg is None:
             cfg = exportar_brutos.cargar_config(carpeta_base() / "config_brutos.json")
         LOG.info("Opciones de exportación: %s", json.dumps(exportar_brutos.opciones_bruto(cfg), ensure_ascii=False))
-        resultados = exportar_brutos.exportar_todo(clips, cruce, mxf, origen, brutos, ffmpeg, ffprobe, progreso, cfg,
-                                                   miniaturas_dir=carpeta / "miniaturas" if (carpeta / "miniaturas").exists() else None,
-                                                   proyectos=proyectos_brutos, solo_brutos=solo_brutos, evento=evento)
+        if resumen.get("modo") == "carpetas" and carpetas_video_ok():
+            resultados = carpetas_video.exportar(carpeta, origen, brutos, ffmpeg, ffprobe, progreso, cfg, solo_brutos=solo_brutos, evento=evento)
+        else:
+            resultados = exportar_brutos.exportar_todo(clips, cruce, mxf, origen, brutos, ffmpeg, ffprobe, progreso, cfg,
+                                                       miniaturas_dir=carpeta / "miniaturas" if (carpeta / "miniaturas").exists() else None,
+                                                       proyectos=proyectos_brutos, solo_brutos=solo_brutos, evento=evento)
         ok = sum(1 for b in resultados if str(b["estado"]).startswith("OK"))
         progreso("%s: %d brutos, %d OK. Detalle en %s" % ("Detenido" if PARAR.is_set() else "Terminado", len(resultados), ok, brutos / "brutos_resultado.json"))
         return resultados
@@ -3145,6 +3243,14 @@ def exportar_desde_analisis(carpeta, brutos, progreso=print, proyectos_brutos=No
         evitar_suspension(False)
         LOG.removeHandler(fh)
         fh.close()
+
+
+def es_analisis_de_carpetas(carpeta):
+    """¿Es el análisis de un disco de carpetas de vídeo (sin Avid)? Esos no tienen montaje: van directos a Exportar."""
+    try:
+        return json.loads((Path(carpeta) / "resumen.json").read_text(encoding="utf-8")).get("modo") == "carpetas"
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def montaje_de(carpeta_analisis, carpeta_brutos):
@@ -3162,6 +3268,13 @@ def resumen_exportacion(carpeta_analisis, carpeta_brutos, proyectos_brutos=None)
     """Lo que necesita el panel de opciones: nombres de los brutos que se van a exportar, segundos de material, pistas
     de audio máximas y espacio libre en el destino."""
     import ventana_montaje
+    if es_analisis_de_carpetas(carpeta_analisis) and carpetas_video_ok():
+        plan = carpetas_video.cargar_plan(carpeta_analisis)["plan"]
+        filas = carpetas_video.filas_exportacion(plan)
+        cfg = exportar_brutos.cargar_config(carpeta_base() / "config_brutos.json")
+        return {"brutos": [f["base"] for f in filas], "segundos": sum(f["segundos"] for f in filas), "filas": filas,
+                "pistas_max": max((f["pistas"] for f in filas), default=0), "libre": ventana_montaje.espacio_libre(carpeta_brutos),
+                "destino": str(carpeta_brutos)}, cfg
     m, clips, cruce, mxf, resumen, cfg = montaje_de(carpeta_analisis, carpeta_brutos)
     mxf_por_ruta = {x["ruta"]: x for x in mxf}
     grupos = exportar_brutos.grupos_con_montaje(clips, cruce, mxf, mxf_por_ruta, cfg, carpeta_brutos, lambda t: None, m)

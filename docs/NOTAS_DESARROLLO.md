@@ -170,3 +170,7 @@ mismo codificador lo usan agencias, capturas y descargas. La carpeta de brutos r
 ella (`carpeta_destino` quita letras de unidad y "..") y, si la ruta pasara del límite de Windows, junta las carpetas en
 una.
 
+31/12/2026, al ver el listado de un disco de 7 TB (`--que-hay`): carpetas "Agencias" dentro de los temas, carpetas con
+el nombre de una agencia, alguna tarjeta P2 copiada entre las carpetas y subcarpetas por año. Antes, una sola tarjeta
+P2 mandaba el disco entero al análisis de Avid; ahora su sonido se junta con su vídeo dentro del análisis de carpetas.
+

@@ -194,6 +194,13 @@ bins y clips. Se fuerza con `tipo_de_disco` en `config_brutos.json` (`auto` | `a
   metadatos (handler Thomson Reuters, codificador Elemental o handler ETI); cámara por los metadatos (`marca_de_metadatos`),
   la carpeta de tarjeta o el nombre de fichero de cámara; editado por el programa (Premiere, Avid, Final Cut, DaVinci...)
   o, sin seguridad, por el handler MainConcept; el resto, otros (móvil, internet, ffmpeg...).
+- **Carpetas de agencias** (`carpeta_de_agencia`): una carpeta que se llama solo "Agencias", "Material de agencia" o el
+  nombre de una agencia (EFE, Reuters...) deja fuera lo que tiene dentro, salvo lo bajado de internet o del móvil; una que
+  lo nombra con otras palabras ("ISLAS EFE 9-2026") solo lo marca para revisar. Estos ficheros no sirven de muestra de
+  firma: la carpeta no dice cómo se codificaron.
+- **Tarjetas P2 entre las carpetas** (`unir_p2`): el vídeo de cada toma (CONTENTS/VIDEO/0001AB.MXF) se queda con su
+  sonido (CONTENTS/AUDIO/0001AB00.MXF, 01...), que va en el mismo clip del bruto y no cuenta como fichero aparte. El disco
+  solo pasa al análisis de Avid si casi todo son tarjetas P2.
 - **Renombrados** (`clasificar_todo`): si una firma técnica (codificador, handler, códec, **perfil**, resolución, cadencia,
   barrido y pistas de audio) la tienen al menos 2 envíos con nombre o metadatos de agencia y ningún fichero seguro de
   cámara o editado, los demás de esa firma pasan a agencia. El perfil separa los envíos numerados de AP (H.264 Main) de
@@ -201,7 +208,7 @@ bins y clips. Se fuerza con `tipo_de_disco` en `config_brutos.json` (`auto` | `a
   handler (otro programa que escribe el fichero, p. ej. el plugin nablet) se queda dentro con `revisar`.
 - **Reparto** (`planificar`): carpeta con COMPACTAR (la más alta) → un bruto con todo lo de dentro, nombre sin COMPACTAR;
   clips de cámara de una carpeta → un bruto con el nombre de la primera carpeta que no sea genérica (CLIP, DCIM, 100MEDIA,
-  DJI_001...); editado y otros → un MXF por fichero. Orden: fecha de grabación (`creation_time`), timecode y nombre.
+  DJI_001...; un año, 2022, sí da nombre); editado y otros → un MXF por fichero. Orden: fecha de grabación (`creation_time`), timecode y nombre.
   Duplicados (`quitar_duplicados`): mismo tamaño y duración y, además, mismo nombre o misma fecha de grabación y timecode
   (el XDCAM es CBR: dos tomas distintas de la misma duración pueden pesar lo mismo).
 - **Exportación** (`exportar`): `exportar_proyecto` de siempre, con la carpeta de salida que repite la del disco

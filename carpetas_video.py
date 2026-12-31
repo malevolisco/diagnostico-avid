@@ -34,6 +34,7 @@ import html
 import json
 import logging
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path, PureWindowsPath
 
@@ -93,8 +94,9 @@ def es_video(f):
 
 def es_disco_de_videos(ficheros, tipo="auto"):
     """¿Es un disco de carpetas de vídeo (sin Avid)? tipo (config_brutos.json → tipo_de_disco): auto | avid | carpetas.
-    auto: sí si no hay proyectos ni bins de Avid, hay vídeos y casi todos están fuera de Avid MediaFiles; no si hay
-    tarjetas P2 (su audio va en ficheros aparte y eso lo sabe juntar el análisis de Avid)."""
+    auto: sí si no hay proyectos ni bins de Avid, hay vídeos y casi todos están fuera de Avid MediaFiles; no si casi todo
+    son tarjetas P2 (las sabe juntar el análisis de Avid). Unas pocas tarjetas P2 entre carpetas de vídeo no cambian el
+    tipo: el análisis de carpetas junta el sonido de cada toma con su vídeo (unir_p2)."""
     if tipo in ("avid", "carpetas"):
         return tipo == "carpetas"
     if any(f.get("ext") in (".avp", ".avb") for f in ficheros):
@@ -103,8 +105,8 @@ def es_disco_de_videos(ficheros, tipo="auto"):
     if not videos:
         return False
     en_media = sum(1 for f in videos if any(p.lower() in ("avid mediafiles", "omfi mediafiles") for p in _partes(f["ruta"])))
-    p2 = any([p.upper() for p in _partes(f["ruta"])][-3:-1] == ["CONTENTS", "AUDIO"] for f in ficheros)
-    return en_media * 2 < len(videos) and not p2
+    en_p2 = sum(1 for f in videos if "CONTENTS" in [p.upper() for p in _partes(f["ruta"])[:-1]])
+    return en_media * 2 < len(videos) and en_p2 * 2 < len(videos)
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +135,33 @@ def pista_video(f):
 
 
 def canales_audio(f):
-    return sum(max(1, int(p.get("canales") or 1)) for p in f.get("pistas") or [] if p.get("tipo") == "audio")
+    """Canales de audio del fichero; en una toma P2, también los de sus ficheros de sonido (unir_p2)."""
+    return sum(max(1, int(p.get("canales") or 1)) for p in f.get("pistas") or [] if p.get("tipo") == "audio") + \
+        int(f.get("canales_p2") or 0)
+
+
+def unir_p2(fichas):
+    """Tarjetas P2 (Panasonic): el vídeo de cada toma va en CONTENTS/VIDEO/0001AB.MXF y su sonido, un fichero por
+    canal, en CONTENTS/AUDIO/0001AB00.MXF, 0001AB01.MXF... Cada vídeo se queda con la lista de su sonido ("audios") y
+    cada fichero de sonido con el vídeo al que pertenece ("p2_de"): no es un fichero suelto ni se queda fuera."""
+    por_carpeta = defaultdict(list)
+    for f in fichas:
+        partes = _partes(f["ruta"])
+        if len(partes) >= 3 and [p.upper() for p in partes[-3:-1]] == ["CONTENTS", "AUDIO"]:
+            por_carpeta[tuple(p.upper() for p in partes[:-2])].append(f)
+    for f in fichas:
+        partes = _partes(f["ruta"])
+        if len(partes) < 3 or [p.upper() for p in partes[-3:-1]] != ["CONTENTS", "VIDEO"]:
+            continue
+        toma = _base(f["ruta"]).upper()
+        audios = sorted((a for a in por_carpeta.get(tuple(p.upper() for p in partes[:-2]), [])
+                         if re.fullmatch(re.escape(toma) + r"\d{2}", _base(a["ruta"]).upper())), key=lambda a: a["ruta"].upper())
+        if audios:
+            f["audios"] = [a["ruta"] for a in audios]
+            f["canales_p2"] = sum(canales_audio(a) for a in audios)
+            for a in audios:
+                a["p2_de"] = f["ruta"]
+    return fichas
 
 
 def firma(f):
@@ -169,9 +197,33 @@ def agencia_por_nombre(f, cfg):
     return "%s (en el nombre)" % texto if texto else None
 
 
+def _sin_tildes(t):
+    return unicodedata.normalize("NFKD", str(t)).encode("ascii", "ignore").decode().lower().strip()
+
+
+CARPETA_AGENCIAS = r"((material|envios?|videos?|brutos)\s+(de\s+)?)?agencias?"
+
+
+def carpeta_de_agencia(ruta, cfg):
+    """(carpeta, seguro): la carpeta de la ruta que dice que lo de dentro es de agencia. seguro = la carpeta se llama
+    solo así ("Agencias", "Material de agencia", "EFE", "Reuters"); no seguro = lo nombra junto a otras palabras
+    ("ISLAS EFE 9-2026", "AGENCIA TELAM ACAMPE"), que puede ser material propio sobre esa agencia. (None, False) si no."""
+    rx = cfg.get("nombres_agencia_regex") or None
+    dudosa = None
+    for carpeta in _partes(ruta)[:-1]:
+        n = re.sub(r"\s+", " ", _sin_tildes(carpeta).replace("_", " "))
+        if re.fullmatch(CARPETA_AGENCIAS, n) or (rx and re.fullmatch(rx, n, re.IGNORECASE)):
+            return carpeta, True
+        if dudosa is None and (re.search(r"(?<![a-z0-9])agencias?(?![a-z])", n) or (rx and re.search(rx, n, re.IGNORECASE))):
+            dudosa = carpeta
+    return dudosa, False
+
+
 def clasificar_fichero(f, cfg):
     """(clase, motivo, agencia, fuerte) de un fichero según su cabecera y su nombre. fuerte: la clase la dice algo
     inequívoco (la usa la propagación por firma: un fichero de clase fuerte no se cambia)."""
+    if f.get("p2_de"):
+        return "camara", "sonido de la toma P2 %s (va con su vídeo)" % _partes(f["p2_de"])[-1], None, True
     if f.get("error"):
         return "ilegible", "no se puede leer: %s" % str(f["error"])[:120], None, True
     pv = pista_video(f)
@@ -187,6 +239,9 @@ def clasificar_fichero(f, cfg):
         if texto in str(s.get(donde) or "").lower():
             return "agencia", "metadatos de agencia (%s: %s)" % (donde, s.get(donde)), agencia, True
     ruta = f.get("ruta") or ""
+    carpeta, seguro = carpeta_de_agencia(ruta, cfg)
+    if seguro and f.get("marca_tipo") not in ("internet", "movil"):  # lo bajado de internet o del móvil es de "otros"
+        return "agencia", "está en la carpeta «%s»" % carpeta, "carpeta «%s»" % carpeta, True
     if f.get("marca_tipo") == "camara":
         return "camara", "metadatos de cámara: %s" % f.get("marca"), None, True
     if eb.carpeta_tarjeta(ruta) is not None:
@@ -212,14 +267,24 @@ def clasificar_todo(fichas, cfg):
     """Pone clase, motivo, agencia y fuerte en cada ficha y luego reconoce los envíos renombrados: si una firma técnica
     la tienen al menos FIRMA_MINIMA ficheros con nombre o metadatos de agencia y ninguno de cámara o editado seguro, los
     demás de esa firma (de clase otros o editado dudoso) también son de agencia."""
+    unir_p2(fichas)
     for f in fichas:
         f["clase"], f["motivo"], f["agencia"], f["fuerte"] = clasificar_fichero(f, cfg)
+    # Solo sirven de muestra de una firma los envíos reconocidos por su nombre o sus metadatos: una carpeta "Agencias"
+    # no dice nada de cómo se codificó lo que hay dentro.
+    muestra = lambda f: f["clase"] == "agencia" and not str(f.get("agencia") or "").startswith("carpeta «")
     por_firma = defaultdict(list)
     for f in fichas:
-        if f["clase"] in ("agencia",) + DENTRO:
+        if f["clase"] in ("agencia",) + DENTRO and not f.get("p2_de"):
             por_firma[firma(f)].append(f)
+    for f in fichas:
+        if f.get("p2_de"):
+            continue
+        carpeta, seguro = carpeta_de_agencia(f["ruta"], cfg)
+        if carpeta and f["clase"] in ("editado", "otros"):
+            f["revisar"] = "está en la carpeta «%s», que nombra una agencia: ¿envío de agencia?" % carpeta
     for fs in por_firma.values():
-        ag = [f for f in fs if f["clase"] == "agencia"]
+        ag = [f for f in fs if muestra(f)]
         contra = [f for f in fs if f["clase"] in ("camara", "editado") and f["fuerte"]]
         if len(ag) < FIRMA_MINIMA or contra:
             continue
@@ -234,11 +299,11 @@ def clasificar_todo(fichas, cfg):
     sin_handler = lambda f: firma(f)[:1] + firma(f)[2:]
     envios = defaultdict(list)
     for f in fichas:
-        if f["clase"] == "agencia" and f["fuerte"]:
+        if muestra(f) and f["fuerte"]:
             envios[sin_handler(f)].append(f)
     for f in fichas:
         ag = envios.get(sin_handler(f)) if f["clase"] in DENTRO and not f["fuerte"] else None
-        if ag and len(ag) >= FIRMA_MINIMA:
+        if ag and len(ag) >= FIRMA_MINIMA and not f.get("revisar"):
             f["revisar"] = "técnicamente casi igual que %d envíos de %s (p. ej. %s): ¿envío de agencia?" % (
                 len(ag), ag[0]["agencia"], _partes(ag[0]["ruta"])[-1])
     return fichas
@@ -263,7 +328,8 @@ def nombre_sin_compactar(nombre):
 def carpeta_con_nombre(carpetas):
     """De la carpeta de un fichero hacia arriba, la primera que dice algo (no CLIP, VIDEO, DCIM...): (índice, nombre)."""
     for i in range(len(carpetas) - 1, -1, -1):
-        if carpetas[i].lower() not in GENERICAS and not re.fullmatch(GENERICA_REGEX, carpetas[i].lower()):
+        n = carpetas[i].lower()
+        if re.fullmatch(r"(19|20)\d\d", n) or (n not in GENERICAS and not re.fullmatch(GENERICA_REGEX, n)):
             return i, carpetas[i]
     return None, None
 
@@ -283,7 +349,7 @@ def quitar_duplicados(fichas):
     demás se marcan duplicado_de. Devuelve cuántos."""
     grupos = defaultdict(list)
     for f in fichas:
-        if f["clase"] in DENTRO and f.get("bytes"):
+        if f["clase"] in DENTRO and f.get("bytes") and not f.get("p2_de"):
             grupos[(f["bytes"], round(float(f.get("duracion") or 0), 1))].append(f)
     mismo = lambda a, b: (_partes(a["ruta"])[-1].lower() == _partes(b["ruta"])[-1].lower()
                           or bool(fecha_grabacion(a)) and (fecha_grabacion(a), a.get("timecode")) == (fecha_grabacion(b), b.get("timecode")))
@@ -306,6 +372,8 @@ def planificar(fichas, etiqueta="DISCO"):
     quitar_duplicados(fichas)
     grupos = {}  # clave -> {"tipo", "carpeta_salida", "base", "ficheros"}
     for f in sorted(fichas, key=lambda f: f["ruta"].lower()):
+        if f.get("p2_de"):
+            continue
         if f["clase"] not in DENTRO:
             f["fuera"] = CLASES[f["clase"]]
             continue
@@ -347,8 +415,13 @@ def planificar(fichas, etiqueta="DISCO"):
         brutos.append(b)
         for f in fs:
             f["bruto"] = nombre
+    por_ruta = {f["ruta"]: f for f in fichas}
+    for f in fichas:
+        video = por_ruta.get(f.get("p2_de"))
+        if video is not None:
+            f["bruto"], f["fuera"] = video.get("bruto"), video.get("fuera")
     fuera = [{"ruta": f["ruta"], "clase": f["clase"], "motivo": f.get("motivo"), "agencia": f.get("agencia"), "fuera": f["fuera"]}
-             for f in fichas if f.get("fuera")]
+             for f in fichas if f.get("fuera") and not f.get("p2_de")]
     return {"brutos": brutos, "fuera": fuera}
 
 
@@ -367,7 +440,7 @@ def es_xdcam(f):
 def clip_de(f, bruto):
     """El clip que espera exportar_brutos.exportar_proyecto, de un fichero suelto."""
     pv = pista_video(f) or {}
-    return {"nombre": _base(f["ruta"]), "ficheros": [f["ruta"]], "fichero_video": f["ruta"], "duracion": f.get("duracion"),
+    return {"nombre": _base(f["ruta"]), "ficheros": [f["ruta"]] + list(f.get("audios") or []), "fichero_video": f["ruta"], "duracion": f.get("duracion"),
             "num_audio": canales_audio(f), "clave": f["ruta"], "bytes": f.get("bytes") or 0, "codec_video": pv.get("codec"),
             "resolucion": "%sx%s" % (pv.get("ancho"), pv.get("alto")) if pv.get("ancho") else None, "timecode": f.get("timecode"),
             "fecha_grabacion": fecha_grabacion(f), "proyectos": [bruto["proyecto"]], "fichero_origen": f["ruta"],
@@ -508,6 +581,7 @@ def escribir_csv(fichas, ruta):
 def resumen(origen, fichas, plan, ignorados, parcial=None):
     """resumen.json de un análisis de carpetas (con modo = carpetas para que la ventana lo distinga)."""
     import diagnostico_avid as da
+    todas, fichas = fichas, [f for f in fichas if not f.get("p2_de")]  # el sonido de una toma P2 no cuenta como otro clip
     clases = Counter(f["clase"] for f in fichas)
     seg = Counter()
     for f in fichas:
@@ -519,7 +593,7 @@ def resumen(origen, fichas, plan, ignorados, parcial=None):
          "duplicados": sum(1 for f in fichas if f.get("duplicado_de")),
          "proyectos": len({b["proyecto"] for b in plan["brutos"]}), "clips_fisicos": len(fichas),
          "segundos_media": round(sum(float(f.get("duracion") or 0) for f in dentro), 1),
-         "gb_media": round(sum(f.get("bytes") or 0 for f in fichas) / 1e9, 2), "bins": 0, "avisos": []}
+         "gb_media": round(sum(f.get("bytes") or 0 for f in todas) / 1e9, 2), "bins": 0, "avisos": []}
     if parcial:
         r["parcial"] = parcial
     if clases.get("agencia"):

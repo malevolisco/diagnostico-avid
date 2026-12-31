@@ -474,6 +474,10 @@ Si el disco no tiene proyectos de Avid sino carpetas con vídeos sueltos
   conservan el nombre de la agencia. El informe dice cuáles y por qué.
   Lo que se parece mucho a un envío pero no es seguro entra, y sale en
   el informe en "Para revisar": si es de agencia, desmárcalo en Exportar.
+- Una carpeta que se llama "Agencias" (o EFE, Reuters...) queda fuera
+  entera. Si el nombre de la agencia va con otras palabras ("ISLAS EFE"),
+  entra y sale en "Para revisar".
+- Las tarjetas P2 copiadas entre las carpetas se juntan con su sonido.
 - Una carpeta con COMPACTAR en el nombre: un solo bruto con todo lo que
   tiene dentro, en orden de grabación, con el nombre de la carpeta sin
   la palabra COMPACTAR.

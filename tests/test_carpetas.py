@@ -130,6 +130,48 @@ class Reparto(unittest.TestCase):
         self.assertEqual(nombres, [r"X\Calle", r"X\Calle (2)", r"X\Calle (3)"])
 
 
+class CasosDeUnDiscoGrande(unittest.TestCase):
+    """Lo que sale en un disco de trabajo de varios TB: tarjetas P2 entre carpetas, carpetas de agencias, carpetas por año."""
+
+    def test_tarjeta_p2_junta_el_sonido_con_su_video(self):
+        v = ficha(r"SUBMARINO\Recursos\CONTENTS\VIDEO\0001AB.MXF", compania="Panasonic", audio=())
+        a0 = ficha(r"SUBMARINO\Recursos\CONTENTS\AUDIO\0001AB00.MXF", codec=None, audio=(("pcm_s24le", 1),))
+        a1 = ficha(r"SUBMARINO\Recursos\CONTENTS\AUDIO\0001AB01.MXF", codec=None, audio=(("pcm_s24le", 1),))
+        otra = ficha(r"SUBMARINO\Recursos\CONTENTS\AUDIO\0002CD00.MXF", codec=None, audio=(("pcm_s24le", 1),))
+        fs = [v, a0, a1, otra]
+        cv.clasificar_todo(fs, CFG)
+        self.assertEqual(v["audios"], [a0["ruta"], a1["ruta"]])
+        self.assertEqual(v["clase"], "camara")
+        plan = cv.planificar(fs)
+        self.assertEqual([(b["nombre"], b["pistas"], b["ficheros"]) for b in plan["brutos"]], [(r"SUBMARINO\Recursos", 2, [v["ruta"]])])
+        self.assertEqual(cv.clip_de(v, plan["brutos"][0])["ficheros"], [v["ruta"], a0["ruta"], a1["ruta"]])
+        self.assertEqual(a0["bruto"], r"SUBMARINO\Recursos")
+        self.assertEqual([x["ruta"] for x in plan["fuera"]], [otra["ruta"]])  # sonido sin su vídeo: solo audio, fuera
+        r = cv.resumen("E:\\", fs, plan, 0)
+        self.assertEqual((r["videos"], r["duplicados"]), (2, 0))
+
+    def test_carpetas_de_agencias(self):
+        fs = [ficha(r"SUBMARINO\Agencias\pieza.mp4"), ficha(r"EFE\FINALES\final 1.mp4"),
+              ficha(r"VUELOS\AGENCIAS\x.mp4", encoder="AVC Coding", handler="Mainconcept Video Media Handler"),
+              ficha(r"MALVINAS\ISLAS EFE 9-2026\islas.mp4"), ficha(r"TELAM\AGENCIA TELAM ACAMPE\C0001.MP4"),
+              ficha(r"TELAM\AGENCIA TELAM ACAMPE\cierre.mp4"), ficha(r"PAPA\PAPA EN ARGENTINA\misa.mp4"),
+              ficha(r"SUBMARINO\Agencias\de youtube.mp4", handler="ISO Media file produced by Google Inc.", marca="YouTube",
+                    marca_tipo="internet")]
+        cv.clasificar_todo(fs, CFG)
+        self.assertEqual([f["clase"] for f in fs], ["agencia"] * 3 + ["otros", "camara", "otros", "otros", "otros"])
+        self.assertIn("Agencias", fs[7]["revisar"])  # lo bajado de internet entra aunque esté en "Agencias", para revisar
+        self.assertIn("Agencias", fs[0]["motivo"])
+        self.assertIn("ISLAS EFE", fs[3]["revisar"])
+        self.assertIn("AGENCIA TELAM", fs[5]["revisar"])
+        self.assertFalse(fs[4].get("revisar") or fs[6].get("revisar"))
+
+    def test_carpeta_de_un_ano_da_nombre_al_bruto(self):
+        fs = [ficha(r"CFK\2022\C0001.MP4"), ficha(r"CFK\2022\C0002.MP4"), ficha(r"CFK\2023\C0001.MP4", dur=61)]
+        cv.clasificar_todo(fs, CFG)
+        plan = cv.planificar(fs)
+        self.assertEqual(sorted(b["nombre"] for b in plan["brutos"]), [r"CFK\2022", r"CFK\2023"])
+
+
 class CarpetaDeSalida(unittest.TestCase):
     def test_nunca_sale_de_la_carpeta_de_brutos(self):
         b = Path(tempfile.gettempdir()) / "brutos"
@@ -155,6 +197,8 @@ class TipoDeDisco(unittest.TestCase):
         self.assertFalse(cv.es_disco_de_videos(sueltos + [self.f(r"P\P.avp")]))
         self.assertFalse(cv.es_disco_de_videos([self.f(r"Avid MediaFiles\MXF\1\a.mxf"), self.f(r"x.mp4")]))
         self.assertFalse(cv.es_disco_de_videos([self.f(r"T\CONTENTS\VIDEO\0001AB.MXF"), self.f(r"T\CONTENTS\AUDIO\0001AB00.MXF")]))
+        # unas pocas tarjetas P2 entre muchas carpetas de vídeo no lo convierten en disco de Avid
+        self.assertTrue(cv.es_disco_de_videos(sueltos * 3 + [self.f(r"T\CONTENTS\VIDEO\0001AB.MXF"), self.f(r"T\CONTENTS\AUDIO\0001AB00.MXF")]))
         self.assertFalse(cv.es_disco_de_videos([self.f(r"a.txt")]))
         self.assertTrue(cv.es_disco_de_videos(sueltos + [self.f(r"P\P.avp")], "carpetas"))
         self.assertFalse(cv.es_disco_de_videos(sueltos, "avid"))
@@ -184,6 +228,19 @@ class DeVerdad(unittest.TestCase):
             cmd += ["-metadata", "creation_time=%s" % creado]
         subprocess.run(cmd + list(extra) + [str(ruta)], check=True)
 
+    def tarjeta_p2(self, carpeta, toma, seg=1):
+        """Una toma de tarjeta P2: el vídeo en CONTENTS/VIDEO (sin sonido) y un fichero mono por canal en CONTENTS/AUDIO."""
+        base = self.disco / Path(*carpeta.split("/")) / "CONTENTS"
+        (base / "VIDEO").mkdir(parents=True, exist_ok=True)
+        (base / "AUDIO").mkdir(parents=True, exist_ok=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25", "-t", str(seg),
+                        "-c:v", "dnxhd", "-b:v", "120M", "-pix_fmt", "yuv422p", "-f", "mxf_opatom",
+                        str(base / "VIDEO" / (toma + ".MXF"))], check=True)
+        for canal in range(2):  # P2 es OP-Atom, como la media de Avid: un fichero por pista
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=%d:sample_rate=48000" % (440 + 220 * canal),
+                            "-t", str(seg), "-c:a", "pcm_s16le", "-f", "mxf_opatom",
+                            str(base / "AUDIO" / ("%s%02d.MXF" % (toma, canal)))], check=True)
+
     def test_analizar_y_exportar(self):
         import diagnostico_avid as da
         self.video("Viaje/Entrevista/C0002.MP4", "2024-03-01T10:05:00")
@@ -192,29 +249,38 @@ class DeVerdad(unittest.TestCase):
         self.video("Viaje/Calle COMPACTAR/sub/C0009.MP4")
         self.video("Viaje/pieza.mp4", fps=30, seg=2)
         self.video("Viaje/Agencias/0a1b2c3d-1111-2222-3333-444455556666-hd-pal.mp4")
+        self.video("Viaje/Agencias/pieza de agencia.mp4")
+        self.tarjeta_p2("Viaje/Tarjeta", "0001AB")
         (self.disco / "Viaje" / "Entrevista" / "._C0001.MP4").write_bytes(b"\0" * 4096)
         informes, brutos = self.tmp / "informes", self.tmp / "brutos"
         informes.mkdir()
         d, z, r = da.ejecutar(self.disco, informes, progreso=lambda m: None, hacer_miniaturas=False, capturas_camara=False, abrir=False,
                               brutos=brutos)
         self.assertEqual(r["modo"], "carpetas")
-        self.assertEqual(r["clases"].get("agencia"), 1)
+        self.assertEqual(r["clases"].get("agencia"), 2)
         self.assertEqual(r["ignorados"], 1)
         self.assertTrue((d / "informe.html").exists() and (d / "carpetas.csv").exists())
         hechos = {b["proyecto"]: b for b in r["brutos"]}
-        self.assertEqual(sorted(hechos), sorted([r"Viaje\Entrevista", r"Viaje\Calle", r"Viaje\pieza"]))
+        self.assertEqual(sorted(hechos), sorted([r"Viaje\Entrevista", r"Viaje\Calle", r"Viaje\pieza", r"Viaje\Tarjeta"]))
         for b in hechos.values():
             self.assertTrue(b["estado"].startswith(("OK", "AVISO")), b)
         self.assertTrue((brutos / "Viaje" / "Entrevista.mxf").exists())
         self.assertTrue((brutos / "Viaje" / "Entrevista_shotlist.xlsx").exists() or (brutos / "Viaje" / "Entrevista_shotlist.csv").exists())
         self.assertTrue((brutos / "Viaje" / "pieza.mxf").exists())
+        # la toma P2 lleva el sonido de sus dos ficheros de AUDIO
+        sonido = subprocess.run([shutil.which("ffprobe"), "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                                 "-of", "csv=p=0", str(brutos / "Viaje" / "Tarjeta.mxf")], capture_output=True, text=True).stdout.split()
+        self.assertGreaterEqual(len(sonido), 2)
+        plan = cv.cargar_plan(d)["plan"]
+        self.assertEqual(next(b for b in plan["brutos"] if b["nombre"] == r"Viaje\Tarjeta")["pistas"], 2)
+        self.assertFalse([x for x in plan["fuera"] if "AUDIO" in x["ruta"]])
         self.assertFalse(list((brutos / "Viaje").glob("pieza_shotlist*")))  # un fichero suelto no lleva shotlist
         self.assertAlmostEqual(hechos[r"Viaje\Entrevista"]["segundos"], 2.0, delta=0.2)
         # la ventana lo encuentra como el último análisis del disco y la cola de Exportar sale del plan
         self.assertEqual(da.buscar_analisis(informes, self.disco), d)
         self.assertTrue(da.es_analisis_de_carpetas(d))
         cola, _ = da.resumen_exportacion(d, brutos)
-        self.assertEqual(len(cola["filas"]), 3)
+        self.assertEqual(len(cola["filas"]), 4)
         # relanzar desde el análisis: lo hecho se salta
         res = da.exportar_desde_analisis(d, brutos, progreso=lambda m: None)
         self.assertTrue(all(x.get("reanudado") for x in res))
